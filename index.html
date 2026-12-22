@@ -909,7 +909,7 @@ const THEMES = [
   {id:'swansB',    name:'Swans',        bg:'#C8102E', card:'#FFFFFF', text:'#1E0B0F', accent:'#FFFFFF', meta:'#C8102E'}
 ];
 const POINTS_PEOPLE = ['Maddy','Ava'];
-const BUILD = 2026122301;   // year month day + number of the version that day. Must go up with every new version.
+const BUILD = 2026122302;   // year month day + number of the version that day. Must go up with every new version.
 const IRON_PEOPLE = ['Naomi','Maddy','Ava'];   // who takes an iron tablet, top to bottom
 const POINT_STEPS = [1,2,3,5];
 const NIGHT_FROM = 22, NIGHT_TO = 6;       // dark 10pm to 6am
@@ -2008,6 +2008,7 @@ $('statusBtn').onclick = ()=>{
     'Connected to: <b>'+(cfg.url==='demo' ? 'Demo (not real data)' : 'Google')+'</b><br>'+
     'Planner page: <b>'+BUILD+'</b><br>'+
     'Script version: <b>'+(server.version || 1)+'</b>'+((server.version||1) < SCRIPT_VERSION_NEEDED ? ' <span style="color:var(--danger)">(needs '+SCRIPT_VERSION_NEEDED+')</span>' : '')+'<br>'+
+    'Sound: <b>'+sound.status()+'</b><br>'+
     'Last synced: <b>'+ago(lastOk)+'</b><br>'+
     'Changes waiting to send: <b>'+outbox.length+'</b>'+
     (lastErr ? '<br>Problem: <b style="color:var(--danger)">'+esc(lastErr)+'</b>' : '')+
@@ -2078,10 +2079,34 @@ const sound = (()=>{
     if(muted) return null;
     const AC = window.AudioContext || window.webkitAudioContext;
     if(!AC) return null;
-    if(!ctx){ ctx = new AC(); load(); }
-    if(ctx.state === 'suspended') ctx.resume();
+    // An iPad left alone, locked or interrupted can leave the old sound engine stuck: "running" but silent. So start a fresh one.
+    if(ctx && (ctx.state === 'closed' || Date.now() - lastUse > 5*60*1000)) drop();
+    lastUse = Date.now();
+    if(!ctx){ mediaChannel(); ctx = new AC(); load(); }
+    if(ctx.state !== 'running'){ const p = ctx.resume(); if(p && p.catch) p.catch(()=>{}); }   // "suspended", or Apple's own "interrupted"
     return ctx;
   }
+  let lastUse = 0, hush = null;
+  function drop(){
+    const old = ctx; ctx = null; if(old && old.state !== 'closed'){ try{ const p = old.close(); if(p && p.catch) p.catch(()=>{}); }catch(e){} }
+    if(Object.keys(bufs).length < Object.keys(SND_DATA).length) loading = false;
+  }
+  // Web page sounds normally go quiet in the iPad's silent mode; music and video don't. Ask to be treated like music and video.
+  function mediaChannel(){
+    try{ if(navigator.audioSession){ navigator.audioSession.type = 'playback'; return; } }catch(e){}
+    if(!('ontouchstart' in window) || !/Mac|iP(ad|hone|od)/.test(navigator.platform || '')) return;
+    if(!hush){   // older iPads: a silent looping clip has the same effect
+      const n = 4000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o,t)=>{ for(let i=0;i<t.length;i++) b[o+i] = t.charCodeAt(i); };
+      w(0,'RIFF'); v.setUint32(4, 36+n, true); w(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+      v.setUint32(24,8000,true); v.setUint32(28,8000,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,'data'); v.setUint32(40,n,true); b.fill(128, 44);
+      hush = new Audio(URL.createObjectURL(new Blob([b], {type:'audio/wav'}))); hush.loop = true;
+    }
+  }
+  function warm(){
+    const c = ac(); if(!c) return;
+    if(hush && hush.paused){ const p = hush.play(); if(p && p.catch) p.catch(()=>{}); }
+  }
+  document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ if(hush) hush.pause(); drop(); } });
   function tone(c, freq, start, dur, type, vol, slideTo){
     const o = c.createOscillator(), g = c.createGain();
     o.type = type; o.frequency.setValueAtTime(freq, start);
@@ -2112,7 +2137,9 @@ const sound = (()=>{
       tone(c, 2093, end, 0.35, 'triangle', 0.12); tone(c, 2637, end+0.06, 0.4, 'triangle', 0.09);
     },
     // BOOM: a deep sub drop, a blast, a crack, then a long rumble with debris pattering down.
-    warm(){ ac(); },
+    warm,
+    // For the Sync window, so a silent screen can be diagnosed
+    status(){ return muted ? 'off' : (ctx ? ctx.state : 'not started')+(navigator.audioSession ? ', '+navigator.audioSession.type : (hush ? ', older iPad mode' : '')); },
     playNamed(k){ return play(k, 1); },
     // The explosion. Plays the designed sample; the synth below is only a fallback if it hasn't decoded yet.
     fire(){
@@ -2165,7 +2192,8 @@ const sound = (()=>{
   };
 })();
 
-['touchstart','mousedown','keydown'].forEach(ev=>document.addEventListener(ev, ()=>sound.warm(), {once:true, passive:true}));
+// On every tap, not just the first. iPads only let sound start when the finger lifts (touchend), not when it lands.
+['touchend','mousedown','keydown'].forEach(ev=>document.addEventListener(ev, ()=>sound.warm(), {capture:true, passive:true}));
 
 /* ---------------- effects ---------------- */
 // One canvas over everything. Everything is drawn in code, in a flat cel-shaded "anime" style:
