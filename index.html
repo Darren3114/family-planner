@@ -909,12 +909,13 @@ const THEMES = [
   {id:'swansB',    name:'Swans',        bg:'#C8102E', card:'#FFFFFF', text:'#1E0B0F', accent:'#FFFFFF', meta:'#C8102E'}
 ];
 const POINTS_PEOPLE = ['Maddy','Ava'];
+const BUILD = 2026122301;   // year month day + number of the version that day. Must go up with every new version.
 const IRON_PEOPLE = ['Naomi','Maddy','Ava'];   // who takes an iron tablet, top to bottom
 const POINT_STEPS = [1,2,3,5];
 const NIGHT_FROM = 22, NIGHT_TO = 6;       // dark 10pm to 6am
 const IDLE_MS = 90 * 1000;                 // back to Today after 90s
 const POLL_WALL = 60 * 1000, POLL_PHONE = 30 * 1000;
-const SCRIPT_VERSION_NEEDED = 3;
+const SCRIPT_VERSION_NEEDED = 5;
 
 /* ---------------- storage ---------------- */
 const store = {
@@ -2005,7 +2006,8 @@ $('statusBtn').onclick = ()=>{
   openModal(
     '<div class="mtitle">Sync</div><div class="stat">'+
     'Connected to: <b>'+(cfg.url==='demo' ? 'Demo (not real data)' : 'Google')+'</b><br>'+
-    'Script version: <b>'+(server.version || 1)+'</b>'+((server.version||1) < SCRIPT_VERSION_NEEDED ? ' <span style="color:var(--danger)">(needs 3)</span>' : '')+'<br>'+
+    'Planner page: <b>'+BUILD+'</b><br>'+
+    'Script version: <b>'+(server.version || 1)+'</b>'+((server.version||1) < SCRIPT_VERSION_NEEDED ? ' <span style="color:var(--danger)">(needs '+SCRIPT_VERSION_NEEDED+')</span>' : '')+'<br>'+
     'Last synced: <b>'+ago(lastOk)+'</b><br>'+
     'Changes waiting to send: <b>'+outbox.length+'</b>'+
     (lastErr ? '<br>Problem: <b style="color:var(--danger)">'+esc(lastErr)+'</b>' : '')+
@@ -3335,6 +3337,35 @@ applyTheme();
 rebuild(); renderAll(); show(current); photoReload();
 drawNight();
 if(!cfg) setupScreen(false); else sync();
+
+/* ---------------- keeps itself up to date ---------------- */
+// A home-screen icon can hang on to an old copy of this page. So the page asks GitHub for the current copy when it opens,
+// when it comes back into view and every 20 minutes. If that one is newer it moves to it, but never while someone is using it.
+// BUILD (near the top) must go up with every new version.
+const RUNNING_B = Number(new URLSearchParams(location.search).get('b')) || 0;
+let newBuild = 0, lastTouch = 0, checking = false;
+['pointerdown','keydown'].forEach(n=>document.addEventListener(n, ()=>{ lastTouch = Date.now(); }, true));
+async function checkBuild(){
+  if(checking || document.hidden || !/^https?:$/.test(location.protocol)) return;
+  checking = true;
+  try{
+    const r = await fetch(location.pathname, {cache:'no-cache'});
+    const m = r.ok && /const BUILD = (\d{10});/.exec(await r.text());
+    if(m && Number(m[1]) > BUILD) newBuild = Number(m[1]);
+  }catch(e){}
+  checking = false; useNewBuild();
+}
+function useNewBuild(){
+  if(!newBuild || newBuild <= BUILD || RUNNING_B === newBuild) return;   // the last test stops it ever going round in circles
+  if(Date.now() - lastTouch < 60000 && lastTouch) return;
+  if($('modal').classList.contains('on') || parts.length || syncing) return;
+  if(/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement||{}).tagName || '') && document.activeElement.value) return;
+  location.replace(location.pathname + '?b=' + newBuild + location.hash);
+}
+checkBuild();
+setInterval(checkBuild, 20*60*1000);
+setInterval(useNewBuild, 2000);
+document.addEventListener('visibilitychange', checkBuild);
 
 let lastDay = iso(today());
 setInterval(()=>{
